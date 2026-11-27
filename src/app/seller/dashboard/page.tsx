@@ -239,10 +239,11 @@ export default function SellerDashboardPage() {
   }
 
   const activeProducts = products.filter((p) => (p.status || "ACTIVE").toUpperCase() === "ACTIVE");
+  const nonSoldProducts = products.filter((p) => (p.status || "ACTIVE").toUpperCase() !== "SOLD");
   const activeCount = activeProducts.length;
   const soldCount = products.filter((p) => (p.status || "").toUpperCase() === "SOLD").length;
-  const totalViews = activeProducts.reduce((acc, p) => acc + (p.views || 0), 0);
-  const totalLikes = activeProducts.reduce((acc, p) => acc + (p.likes || 0), 0);
+  const totalViews = nonSoldProducts.reduce((acc, p) => acc + (p.views || 0), 0);
+  const totalLikes = nonSoldProducts.reduce((acc, p) => acc + (p.likes || 0), 0);
 
   const displayedListings = products.filter((p) => {
     if (filterTab === "ALL") return true;

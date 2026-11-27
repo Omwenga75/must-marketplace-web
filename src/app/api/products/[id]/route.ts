@@ -118,16 +118,7 @@ export async function GET(
     return NextResponse.json({ error: "Product not found" }, { status: 404 });
   }
 
-  // 1. Check local file cache first (5ms instant response!)
-  const products = readAllProducts();
-  const localProduct = products.find((p) => p.id === id && !deleted.has(p.id));
-  if (localProduct) {
-    return NextResponse.json(localProduct, {
-      headers: { "Cache-Control": "no-store, max-age=0" },
-    });
-  }
-
-  // 2. Fallback to live Firebase RTDB
+  // 1. Primary: Fetch live data from Firebase RTDB so views/likes are always authoritative
   try {
     const fbProduct = await getFirebaseProductById(id);
     if (fbProduct && !deleted.has(fbProduct.id)) {
@@ -136,6 +127,15 @@ export async function GET(
       });
     }
   } catch {}
+
+  // 2. Fallback to local file cache only if Firebase RTDB was unreachable
+  const products = readAllProducts();
+  const localProduct = products.find((p) => p.id === id && !deleted.has(p.id));
+  if (localProduct) {
+    return NextResponse.json(localProduct, {
+      headers: { "Cache-Control": "no-store, max-age=0" },
+    });
+  }
 
   return NextResponse.json({ error: "Product not found" }, { status: 404 });
 }

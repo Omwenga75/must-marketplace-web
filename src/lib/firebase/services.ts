@@ -35,7 +35,6 @@ import { resolveCanonicalId, getCanonicalConversationId } from "@/lib/userCanoni
 
 // Helper for local caching to allow offline demo & resilience
 const LOCAL_STORAGE_PRODUCTS_KEY = "must_marketplace_cached_products";
-const PRODUCT_LIKES_KEY = "must_product_likes";
 const UNIFIED_FAVORITES_KEY = "must_saved_product_ids";
 const GUEST_FAVORITES_KEY = "must_guest_favorites";
 const DELETED_PRODUCT_IDS_KEY = "must_deleted_product_ids";
@@ -146,62 +145,6 @@ export function addDeletedNotificationId(id: string) {
     ids.add(id);
     localStorage.setItem(DELETED_NOTIFICATION_IDS_KEY, JSON.stringify([...ids]));
   } catch {}
-}
-
-export function getProductLikes(productId: string, fallbackLikes?: number): number {
-  if (typeof window === "undefined" || !productId) return fallbackLikes || 0;
-  try {
-    const raw = localStorage.getItem(PRODUCT_LIKES_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (typeof parsed[productId] === "number") {
-        return parsed[productId];
-      }
-    }
-  } catch {}
-
-  try {
-    const cached = localStorage.getItem(LOCAL_STORAGE_PRODUCTS_KEY);
-    if (cached) {
-      const list = JSON.parse(cached);
-      if (Array.isArray(list)) {
-        const item = list.find((p: any) => p.id === productId);
-        if (item && typeof item.likes === "number") {
-          return item.likes;
-        }
-      }
-    }
-  } catch {}
-
-  return typeof fallbackLikes === "number" ? fallbackLikes : 0;
-}
-
-export function updateProductLikes(productId: string, delta: number): number {
-  if (typeof window === "undefined" || !productId) return 0;
-  let likesMap: Record<string, number> = {};
-  try {
-    const raw = localStorage.getItem(PRODUCT_LIKES_KEY);
-    if (raw) likesMap = JSON.parse(raw);
-  } catch {}
-
-  const currentLikes = typeof likesMap[productId] === "number" ? likesMap[productId] : 0;
-  const newLikes = Math.max(0, currentLikes + delta);
-  likesMap[productId] = newLikes;
-
-  try {
-    localStorage.setItem(PRODUCT_LIKES_KEY, JSON.stringify(likesMap));
-  } catch {}
-
-  // Dispatch events for same-window tabs
-  try {
-    window.dispatchEvent(
-      new CustomEvent("must_product_likes_changed", {
-        detail: { productId, likes: newLikes },
-      })
-    );
-  } catch {}
-
-  return newLikes;
 }
 
 export function getLocalStoredProducts(): Product[] {
@@ -394,34 +337,25 @@ export async function fetchProducts(): Promise<Product[]> {
 export async function getProductById(id: string): Promise<Product | null> {
   if (!id || getDeletedProductIds().has(id)) return null;
 
-  // 1. Instant local cache lookup (0ms latency!)
-  const localList = getLocalStoredProducts();
-  const cached = localList.find((p) => p.id === id);
-  if (cached) {
-    // Revalidate in background without blocking caller
-    if (typeof window !== "undefined") {
-      fetch(`/api/products/${id}`).catch(() => {});
-    }
-    return cached;
-  }
-
-  // 2. Try server API with fast 3s timeout
+  // 1. Try server API (live RTDB-backed) with fast 3s timeout
   if (typeof window !== "undefined") {
     try {
       const res = await fetch(`/api/products/${id}`, {
+        cache: "no-store",
         signal: AbortSignal.timeout(3000),
       });
       if (res.ok) {
         const item: Product = await res.json();
         return {
           ...item,
+          views: Number(item.views) || 0,
           likes: typeof item.likes === "number" ? item.likes : (Number(item.likes) || 0),
         };
       }
     } catch {}
   }
 
-  // 3. Try Firebase RTDB
+  // 2. Try Firebase RTDB directly
   if (database) {
     try {
       const prodRef = ref(database, `products/${id}`);
@@ -450,6 +384,13 @@ export async function getProductById(id: string): Promise<Product | null> {
     } catch (err) {
       console.warn("Firebase getProductById error:", err);
     }
+  }
+
+  // 3. Fallback to local cache only if remote sources failed
+  const localList = getLocalStoredProducts();
+  const cached = localList.find((p) => p.id === id);
+  if (cached) {
+    return cached;
   }
 
   return null;
@@ -529,38 +470,34 @@ export async function toggleFavorite(
     }
 
     let trueLikesCount = 0;
-    try {
-      if (isNowLiked) {
-        await Promise.all([
-          set(prodLikeRef, true),
-          set(favRef, true),
-        ]);
-      } else {
-        await Promise.all([
-          remove(prodLikeRef),
-          remove(favRef),
-        ]);
-      }
-
-      // Recount from the authoritative source: product_likes/{productId}
-      // Count = number of unique userIds that have value === true.
-      // This is the ONLY place the count is derived from. Never incremented blindly.
-      // 1 account = 1 record = 1 like. Concurrent writes from multiple devices
-      // all resolve to the same set() for the same userId, so the final count is correct.
-      const allLikesSnap = await get(ref(database, `product_likes/${productId}`));
-      if (allLikesSnap.exists()) {
-        const val = allLikesSnap.val();
-        if (val && typeof val === "object") {
-          trueLikesCount = Object.keys(val).filter((k) => val[k] === true).length;
-        }
-      }
-
-      // Overwrite products/${productId}/likes with the exact true count.
-      // This corrects any prior counter drift automatically on every toggle.
-      await set(ref(database, `products/${productId}/likes`), trueLikesCount);
-    } catch (fbErr) {
-      console.warn("Firebase like write warning:", fbErr);
+    if (isNowLiked) {
+      await Promise.all([
+        set(prodLikeRef, true),
+        set(favRef, true),
+      ]);
+    } else {
+      await Promise.all([
+        remove(prodLikeRef),
+        remove(favRef),
+      ]);
     }
+
+    // Recount from the authoritative source: product_likes/{productId}
+    // Count = number of unique userIds that have value === true.
+    // This is the ONLY place the count is derived from. Never incremented blindly.
+    // 1 account = 1 record = 1 like. Concurrent writes from multiple devices
+    // all resolve to the same set() for the same userId, so the final count is correct.
+    const allLikesSnap = await get(ref(database, `product_likes/${productId}`));
+    if (allLikesSnap.exists()) {
+      const val = allLikesSnap.val();
+      if (val && typeof val === "object") {
+        trueLikesCount = Object.keys(val).filter((k) => val[k] === true).length;
+      }
+    }
+
+    // Overwrite products/${productId}/likes with the exact true count.
+    // This corrects any prior counter drift automatically on every toggle.
+    await set(ref(database, `products/${productId}/likes`), trueLikesCount);
 
     // Dispatch real-time events across components in the current window
     if (typeof window !== "undefined") {
@@ -580,8 +517,7 @@ export async function toggleFavorite(
     return isNowLiked;
   } catch (err) {
     console.error("toggleFavorite error:", err);
-    // Return explicitTargetState if provided so UI does not abruptly revert
-    return typeof explicitTargetState === "boolean" ? explicitTargetState : false;
+    throw err;
   }
 }
 
@@ -1009,10 +945,17 @@ export async function deleteProduct(productId: string, sellerId?: string): Promi
           try {
             const raw = localStorage.getItem(key);
             if (raw) {
-              const obj = JSON.parse(raw);
-              if (obj && typeof obj === "object" && obj[productId]) {
-                delete obj[productId];
-                localStorage.setItem(key, JSON.stringify(obj));
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed)) {
+                if (parsed.includes(productId)) {
+                  localStorage.setItem(
+                    key,
+                    JSON.stringify(parsed.filter((id: string) => id !== productId))
+                  );
+                }
+              } else if (parsed && typeof parsed === "object" && parsed[productId]) {
+                delete parsed[productId];
+                localStorage.setItem(key, JSON.stringify(parsed));
               }
             }
           } catch {}
@@ -1065,11 +1008,28 @@ export async function deleteProduct(productId: string, sellerId?: string): Promi
   if (database) {
     const fbPromise = (async () => {
       try {
-        await remove(ref(database, `products/${productId}`));
-        await set(ref(database, `deleted_products/${productId}`), {
-          deletedAt: Date.now(),
-          sellerId: sellerId || null,
-        });
+        // Read likers before removing so we can clean their favorites/{uid}/{productId} nodes
+        const likesSnap = await get(ref(database, `product_likes/${productId}`)).catch(() => null);
+        const cleanupTasks: Promise<unknown>[] = [
+          remove(ref(database, `products/${productId}`)),
+          remove(ref(database, `product_likes/${productId}`)),
+          remove(ref(database, `product_views/${productId}`)),
+          set(ref(database, `deleted_products/${productId}`), {
+            deletedAt: Date.now(),
+            sellerId: sellerId || null,
+          }),
+        ];
+
+        if (likesSnap && likesSnap.exists()) {
+          const likesVal = likesSnap.val();
+          if (likesVal && typeof likesVal === "object") {
+            Object.keys(likesVal).forEach((uid) => {
+              cleanupTasks.push(remove(ref(database, `favorites/${uid}/${productId}`)));
+            });
+          }
+        }
+
+        await Promise.allSettled(cleanupTasks);
 
         if (sellerId) {
           const sellerRef = ref(database, `users/${sellerId}/activeListings`);

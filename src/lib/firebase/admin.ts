@@ -329,16 +329,29 @@ export async function deleteFirebaseProduct(id: string): Promise<boolean> {
     cachedDeletedProductIds.add(id);
   }
 
-  // 1. Remove node from /products/{id}
-  const delRes = await rtdbRequest(`products/${encodeURIComponent(id)}.json`, {
-    method: "DELETE",
-  });
+  const encodedId = encodeURIComponent(id);
 
-  // 2. Add tombstone to /deleted_products/{id} for cross-client sync
-  await rtdbRequest(`deleted_products/${encodeURIComponent(id)}.json`, {
-    method: "PUT",
-    body: JSON.stringify({ deletedAt: Date.now() }),
-  });
+  // Read likers first so we can clean their favorites/{uid}/{id} entries
+  const likesRes = await rtdbRequest(`product_likes/${encodedId}.json`).catch(() => ({ ok: false, data: null }));
+
+  // 1. Remove node from /products/{id}, /product_likes/{id}, /product_views/{id}
+  const [delRes] = await Promise.all([
+    rtdbRequest(`products/${encodedId}.json`, { method: "DELETE" }),
+    rtdbRequest(`product_likes/${encodedId}.json`, { method: "DELETE" }).catch(() => null),
+    rtdbRequest(`product_views/${encodedId}.json`, { method: "DELETE" }).catch(() => null),
+    rtdbRequest(`deleted_products/${encodedId}.json`, {
+      method: "PUT",
+      body: JSON.stringify({ deletedAt: Date.now() }),
+    }),
+  ]);
+
+  if (likesRes.ok && likesRes.data && typeof likesRes.data === "object") {
+    await Promise.allSettled(
+      Object.keys(likesRes.data).map((uid) =>
+        rtdbRequest(`favorites/${encodeURIComponent(uid)}/${encodedId}.json`, { method: "DELETE" })
+      )
+    );
+  }
 
   return delRes.ok;
 }

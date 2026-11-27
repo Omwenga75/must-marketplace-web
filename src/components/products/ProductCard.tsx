@@ -6,7 +6,6 @@ import { Heart, MapPin, Eye } from "lucide-react";
 import { Product } from "@/types";
 import { formatPrice } from "@/lib/utils";
 import { useFavorites } from "@/context/FavoritesContext";
-import { getProductLikes } from "@/lib/firebase/services";
 import { CATEGORY_FALLBACK_IMAGES } from "@/lib/constants";
 import { database } from "@/lib/firebase/config";
 import { ref, onValue } from "firebase/database";

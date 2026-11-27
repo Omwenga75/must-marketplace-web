@@ -121,6 +121,8 @@ export function FavoritesProvider({ children }: { children: React.ReactNode }) {
             }
           });
           setSoldProductIds(soldIds);
+        } else {
+          setSoldProductIds(new Set());
         }
       });
       return () => unsubscribe();
@@ -198,8 +200,24 @@ export function FavoritesProvider({ children }: { children: React.ReactNode }) {
       await toggleFavorite(productId, user.id, nextIsFav);
       return nextIsFav;
     } catch (e) {
-      console.error("Favorite toggle failed:", e);
-      return nextIsFav;
+      console.error("Favorite toggle failed, rolling back:", e);
+      // Roll back optimistic state & local cache
+      setRawFavoriteIds((prev) => {
+        const reverted = new Set(prev);
+        if (isCurrentlyFav) reverted.add(productId);
+        else reverted.delete(productId);
+        return reverted;
+      });
+      if (typeof window !== "undefined") {
+        try {
+          const currentCached = JSON.parse(localStorage.getItem(`must_fav_${user.id}`) || "[]");
+          const setIds = new Set(Array.isArray(currentCached) ? currentCached : []);
+          if (isCurrentlyFav) setIds.add(productId);
+          else setIds.delete(productId);
+          localStorage.setItem(`must_fav_${user.id}`, JSON.stringify([...setIds]));
+        } catch {}
+      }
+      return isCurrentlyFav;
     } finally {
       inFlightRef.current.delete(productId);
     }

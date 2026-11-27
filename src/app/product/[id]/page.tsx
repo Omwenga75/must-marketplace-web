@@ -18,7 +18,7 @@ import {
   Store,
 } from "lucide-react";
 import { Product } from "@/types";
-import { getProductById, recordProductView, getProductLikes, getLocalStoredProducts } from "@/lib/firebase/services";
+import { getProductById, recordProductView, getLocalStoredProducts } from "@/lib/firebase/services";
 import { formatPrice, formatRelativeTime } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { useFavorites } from "@/context/FavoritesContext";
@@ -41,7 +41,8 @@ export default function ProductDetailPage() {
   const [copiedShare, setCopiedShare] = useState(false);
   const [likesCount, setLikesCount] = useState<number>(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const hasRecordedViewRef = useRef(false);
+  const recordedProductIdRef = useRef<string | null>(null);
+  const hasLiveRtdbUpdateRef = useRef(false);
 
   useEffect(() => {
     if (product) {
@@ -51,12 +52,14 @@ export default function ProductDetailPage() {
 
   // Real-time listener for live likes, views & seller details updates
   useEffect(() => {
+    hasLiveRtdbUpdateRef.current = false;
     if (!database || !productId) return;
     try {
       const prodRef = ref(database, `products/${productId}`);
       const unsub = onValue(prodRef, (snap) => {
         const val = snap.val();
         if (val && typeof val === "object") {
+          hasLiveRtdbUpdateRef.current = true;
           if (typeof val.likes === "number") setLikesCount(val.likes);
           setProduct((prev) => {
             if (!prev) return { ...val, id: productId };
@@ -138,12 +141,14 @@ export default function ProductDetailPage() {
     }
   };
 
-  // Dedicated view recording effect: waits for auth to initialize so accounts never get guest views
+  // Dedicated view recording effect: waits for auth & product so accounts never get guest views and owners don't self-inflate
   useEffect(() => {
-    if (!productId || authLoading || hasRecordedViewRef.current) return;
+    if (!productId || authLoading || !product || recordedProductIdRef.current === productId) return;
 
-    hasRecordedViewRef.current = true;
+    recordedProductIdRef.current = productId;
     if (user?.id) {
+      // Do not count seller's own views on their listing
+      if (product.sellerId && product.sellerId === user.id) return;
       // 1 Account = 1 View (enforced in Firebase RTDB via product_views/{productId}/{userId})
       recordProductView(productId, user.id);
     } else {
@@ -159,7 +164,7 @@ export default function ProductDetailPage() {
         recordProductView(productId, `guest_${sessionId}`);
       }
     }
-  }, [productId, user?.id, authLoading]);
+  }, [productId, user?.id, authLoading, product?.id, product?.sellerId]);
 
   // Product data loading and real-time deletion listener
   useEffect(() => {
@@ -230,7 +235,7 @@ export default function ProductDetailPage() {
     // Always revalidate in background with fresh server data
     getProductById(productId)
       .then((data) => {
-        if (data) {
+        if (data && !hasLiveRtdbUpdateRef.current) {
           setProduct(data);
           document.title = `${data.title} | Ksh ${data.price}`;
           try { sessionStorage.setItem(`must_item_${productId}`, JSON.stringify(data)); } catch {}
